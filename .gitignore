@@ -1,0 +1,39 @@
+# Go build cache / artifacts
+bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# A binary `go build ./cmd/...` drops at the root, named after its package
+/proto
+
+# Test binaries
+*.test
+
+# Go temporary build output
+*.out
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# asdf
+.tool-versions
+
+# codecov
+coverage.txt
+
+# Raw benchmark output
+bench_results/
+
+# A worktree's workspace file
+go.work
+go.work.sum
+
+# What make proto and make demo-road write
+/out/
