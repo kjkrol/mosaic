@@ -13,19 +13,40 @@ import (
 func Relief(
 	area geom.AABB, apart float32, seed uint64, height func(geom.Vec) float32, rungs int,
 ) []Point {
-	ladder := make([]float32, rungs)
-	for k := range ladder {
-		ladder[k] = float32(k)
+	return Coarse(area, apart, seed, height, rungs, 0)
+}
+
+// Coarse is Relief's points of the rungs from from up alone, twice as far apart at each: the
+// same ground told from afar, at the cost of its sparser points.
+func Coarse(
+	area geom.AABB, apart float32, seed uint64, height func(geom.Vec) float32, rungs, from int,
+) []Point {
+	s := newScatter(apart, seed, max(rungs, 1))
+	var pts []Point
+	var rung []int
+	inside := 0
+	// the points of the area first, then those round it a rung's surplus reads
+	for k := s.rungs - 1; k >= from; k-- {
+		s.each(k, area, func(at geom.Vec) {
+			pts = append(pts, Point{At: at, Height: height(at), Keep: float32(math.Inf(1))})
+			rung = append(rung, k)
+		})
 	}
-	pts := Fill(area, apart, seed, height, ladder...)
-	rung := make([]int, len(pts))
-	for i, pt := range pts {
-		rung[i] = rungs
-		if !math.IsInf(float64(pt.Keep), 1) {
-			rung[i] = int(pt.Keep)
-		}
+	inside = len(pts)
+	for k := s.rungs - 1; k > from; k-- {
+		reach := float32(2 * s.radius(k))
+		grown := geom.NewAABB(
+			area.TopLeft.Sub(geom.NewVec(reach, reach)), area.BottomRight.Add(geom.NewVec(reach, reach)))
+		s.each(k, grown, func(at geom.Vec) {
+			if at.X >= area.TopLeft.X && at.X < area.BottomRight.X &&
+				at.Y >= area.TopLeft.Y && at.Y < area.BottomRight.Y {
+				return
+			}
+			pts = append(pts, Point{At: at, Height: height(at)})
+			rung = append(rung, k)
+		})
 	}
-	for k := rungs - 1; k >= 0; k-- {
+	for k := s.rungs - 2; k >= from; k-- {
 		side := float64(apart) * math.Pow(2, float64(k+1))
 		grid := map[[2]int64][]int{}
 		for i, pt := range pts {
@@ -37,13 +58,13 @@ func Relief(
 				grid[c] = append(grid[c], i)
 			}
 		}
-		for i := range pts {
+		for i := range pts[:inside] {
 			if rung[i] == k {
 				pts[i].Keep = surplus(pts, grid, side, i)
 			}
 		}
 	}
-	return pts
+	return pts[:inside]
 }
 
 // surplus is how far a point's height lies from the plane through the sparser points round

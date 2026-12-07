@@ -12,16 +12,22 @@ import (
 type Arm struct {
 	Away geom.Vec
 	Half float32
+	// Path is the line the arm runs along, its first point at the place, where it does not run
+	// straight on along Away: Away is then read off it.
+	Path []geom.Vec
 }
 
 // Meeting is where lines' ends come together: how far from the place each arm ends, and the
 // edge's path from each arm's end round the corner to the next arm's, the place on its left.
+// Two arms that never part meet at one place amid their lines, a corner of one point.
 type Meeting struct {
 	Ends    []float32
 	Corners [][]geom.Vec
 
-	at   geom.Vec
-	arms []Arm
+	at    geom.Vec
+	arms  []Arm
+	ways  []*way
+	bends []bend
 }
 
 func cross(a, b geom.Vec) float64 { return float64(a.X)*float64(b.Y) - float64(a.Y)*float64(b.X) }
@@ -53,8 +59,14 @@ func corner(at geom.Vec, a, b Arm, grown float32) (da, db, angle float64, straig
 }
 
 // Meet is the meeting of arms round a place, given the way round it that turns left: each
-// corner rounded at a radius, and a straight lead as long as lead before every arm's end.
+// corner rounded at a radius, and a lead as long as lead before every arm's end. Arms along
+// paths meet as the package's Meeting section tells, as real maps draw them.
 func Meet(at geom.Vec, arms []Arm, radius, lead float32) Meeting {
+	for _, a := range arms {
+		if len(a.Path) > 1 {
+			return meetAlong(at, arms, radius, lead)
+		}
+	}
 	m := Meeting{at: at, arms: arms, Ends: make([]float32, len(arms))}
 	n := len(arms)
 	type fillet struct {
@@ -113,6 +125,9 @@ func (m Meeting) Outline() []geom.Vec {
 // Block is the ground between the arm k and the next out to grown past their edges, as far
 // along each as it ends: what a mask of the meeting's takes the terrain's points from.
 func (m Meeting) Block(k int, grown float32) []geom.Vec {
+	if m.ways != nil {
+		return m.blockAlong(k, grown)
+	}
 	n := len(m.arms)
 	j := (k + 1) % n
 	a, b := m.arms[k], m.arms[j]
@@ -174,7 +189,7 @@ func (p *Plane) nearest(at geom.Vec, tolerance float32) (float64, bool) {
 				for _, k := range p.store[diagram.Square{sq[0] + dx, sq[1] + dy}] {
 					r := &p.recs[k]
 					if !r.live || r.pt.Keep < tolerance || r.pt.From > tolerance ||
-						r.origin == Terrain && p.masked(r.pt.At) {
+						r.origin.ground() && p.masks.Covers(r.pt.At) {
 						continue
 					}
 					d := math.Hypot(float64(r.pt.At.X-at.X), float64(r.pt.At.Y-at.Y))
@@ -187,15 +202,4 @@ func (p *Plane) nearest(at geom.Vec, tolerance float32) (float64, bool) {
 		}
 	}
 	return 0, false
-}
-
-func (p *Plane) masked(at geom.Vec) bool {
-	for _, outs := range p.outlines {
-		for _, o := range outs {
-			if diagram.Inside(o, at) {
-				return true
-			}
-		}
-	}
-	return false
 }

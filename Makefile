@@ -1,6 +1,6 @@
 OUT ?= out
 
-.PHONY: build test bench proto demo-road
+.PHONY: build test bench proto demo-terrain demo-road
 
 ## build: builds, vets and checks the formatting of every package
 build:
@@ -21,7 +21,12 @@ proto:
 	@mkdir -p $(OUT)
 	go run ./cmd/proto $(OUT)
 
-## demo-road: runs examples/road, its picture and glTF into OUT
+## demo-terrain: runs examples/terrain, its pictures and glTF into OUT
+demo-terrain:
+	@mkdir -p $(OUT)
+	go run ./examples/terrain -out $(OUT)
+
+## demo-road: runs examples/road, its pictures and glTF into OUT
 demo-road:
 	@mkdir -p $(OUT)
 	go run ./examples/road -out $(OUT)
