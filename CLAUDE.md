@@ -13,9 +13,10 @@ and go. A prototype: the API changes before v1.
 - `mosaic/plane`: the ground on a plane (2.5D): `Plane`, `Point`, `Line`, `Meet`, `Fill`,
   `Relief`; its machinery (a diagram's buckets, cells and corner heights) in
   `plane/internal/diagram`.
-- `examples/road`: the README's example, a road over hills shown fine and coarse
-  (`make demo-road`); `.github/docs/img/road.svg` is the picture it writes, kept in step
-  with it.
+- `examples/terrain`: the README's example, a hill, a ridge, a gully and a plain shown fine
+  and coarse (`make demo-terrain`); `.github/docs/img/terrain.svg`, `terrain-view.svg` and
+  `terrain-game.svg` are the pictures it writes, kept in step with it.
+- `examples/road`: a road with pavements round a bend over hills (`make demo-road`).
 - `cmd/proto`: the workbench, pictures and counts of the prototype's cases (`make proto`);
   its `README.md` says what it is for.
 
@@ -63,6 +64,6 @@ tagged ones is `GOWORK=off go test ./...`.
 ## Testing conventions
 
 A geometric property is tested on several layouts and with a mutation that must break it (a
-row moved, a lead shortened), so a test that cannot fail is noticed. `examples/road`
-is the README's example: change it first, then the README's listing, counts and
-`.github/docs/img/road.svg`.
+row moved, a lead shortened), so a test that cannot fail is noticed. `examples/terrain`
+is the README's example: change it first, then the README's listing, counts and the pictures in
+`.github/docs/img`.

@@ -15,6 +15,7 @@ import (
 	"github.com/kjkrol/aabbworld/geom"
 	"github.com/kjkrol/mosaic"
 	"github.com/kjkrol/mosaic/plane"
+	"github.com/kjkrol/uid"
 )
 
 const (
@@ -91,19 +92,21 @@ func paint(o plane.Origin) [3]float32 {
 }
 
 func main() {
-	out := flag.String("out", ".", "the folder road.svg and road.glb are written into")
+	out := flag.String("out", ".", "the folder road.svg, game.svg and road.glb are written into")
 	flag.Parse()
 
-	// buckets 10 m a side; the game's diagram keeps to the ground within a metre
-	p := plane.New(area, 10, 1)
+	// buckets 10 m a side; the game's diagram keeps to the ground within four metres: a game
+	// needs few cells, and the view has its own points for the hills
+	p := plane.New(area, 10, 4)
 	p.Put(plane.Terrain, plane.Relief(area, 2, 7, hills, 6)...)
 
 	// the hills' points give way under the road, whose rows stand there instead
 	path := route()
 	p.Mask(road, corridor(path, 3*lane))
 	l := plane.Line{
-		Path:    path,
-		Spacing: 12,
+		Path: path,
+		// a cell of the game's as long as the road runs straight, up to this
+		Spacing: 96,
 		Fine:    lane,
 		Within:  0.5,
 		Smooth:  0.05,
@@ -146,6 +149,36 @@ func main() {
 	if err := os.WriteFile(filepath.Join(*out, "road.svg"), []byte(above(p)), 0o644); err != nil {
 		panic(err)
 	}
+	if err := os.WriteFile(filepath.Join(*out, "game.svg"), []byte(played(p)), 0o644); err != nil {
+		panic(err)
+	}
+}
+
+// played draws the game's cells from above, each in its origin's colour, darker lower down:
+// what a game counts, walks and builds on.
+func played(p *plane.Plane) string {
+	const scale = 6
+	w, h := area.BottomRight.X-area.TopLeft.X, area.BottomRight.Y-area.TopLeft.Y
+	var b strings.Builder
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%.0f" height="%.0f" `+
+		`viewBox="0 0 %.0f %.0f"><rect width="100%%" height="100%%" fill="#1d2b1f"/>`+"\n",
+		w*scale, h*scale, w, h)
+	b.WriteString(`<g stroke="#10160f" stroke-width="0.25" stroke-linejoin="round">` + "\n")
+	p.Each(func(c uid.UID64) {
+		poly, at, o := p.Outline(c)
+		if len(poly) < 3 {
+			return
+		}
+		col, lit := paint(o), 0.75+hills(at)/30
+		b.WriteString(`<path d="M`)
+		for _, v := range poly {
+			fmt.Fprintf(&b, "%.1f %.1f ", v.X, v.Y)
+		}
+		fmt.Fprintf(&b, `Z" fill="#%02x%02x%02x"/>`+"\n", shade(col[0], lit),
+			shade(col[1], lit), shade(col[2], lit))
+	})
+	b.WriteString("</g>\n</svg>\n")
+	return b.String()
 }
 
 // above draws the view's cells from above, each in its origin's colour, darker lower down.

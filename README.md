@@ -39,8 +39,13 @@ whole of it; the root package holds the mesh it hands out.
   use; a change redraws its neighbourhood alone, within a budget a call (`Plane.Update`).
 - **Exact lines.** A `Line` lays rows of points mirrored across the line it draws, so the edge
   between them is that line: straight where it runs straight, within a tolerance round a bend.
+- **Cells of many points.** Points naming one `Group` are one cell of the game's, its outline
+  their regions' union: a lane from end to end or a patch of ground is one cell however many
+  points hold its edges exact.
 - **Junctions.** `Meet` ends each road where a junction begins and leads the kerb round every
-  corner as one path; the middle is filled without bending the lines round it.
+  corner as one path; the middle is filled without bending the lines round it. Arms along the
+  lines a real map draws meet as they lie: a sharp fork ends where its sides part, an arm
+  coming back beside its neighbour ends short of it, two that never part meet amid them.
 - **Terrain by error.** `Relief` keeps a point only where the heights cannot be told from the
   sparser points round it.
 - **Tolerance in metres.** `Plane.Show(area, tolerance)` says how far the ground drawn may lie
@@ -60,65 +65,60 @@ go get github.com/kjkrol/mosaic
 
 ## Example
 
-`examples/road` lays a two-lane road with pavements round a bend over hills, then shows the
-left half whole and the right half within two metres of the true ground:
+`examples/terrain` lays a hill, a ridge, a gully and a plain as points with heights, then shows
+the left half whole and the right half at a tolerance of one metre:
 
 <p align="center">
-  <img src=".github/docs/img/road.svg" alt="The cells of a road over hills, fine on the left and coarse on the right" width="800">
+  <img src=".github/docs/img/terrain.svg" alt="A hill and a ridge as a mosaic of cells seen from aside, fine on the near half and coarse on the far one" width="800">
 </p>
 
-The lanes' lines and the kerbs are cells' edges in both halves, straight on the straight and
-round the bend; only the hills' points thin out, and the two halves meet without a crack.
+From above, the left half keeps every point. In the right half the points stand where the
+ground bends, on the ridge and down the gully, and thin out over the plain; the two halves
+meet without a crack:
+
+<p align="center">
+  <img src=".github/docs/img/terrain-view.svg" alt="The same ground's cells from above: small ones on the left, on the right small on the ridge and large on the plain" width="800">
+</p>
+
+That is the view, the cells the ground is drawn in. The game's cells, the ones a game counts,
+walks and builds on, are far fewer and stay as they are however closely a place is shown:
+small where the ground has a shape to tell, large where it is plain:
+
+<p align="center">
+  <img src=".github/docs/img/terrain-game.svg" alt="The game's cells of the same ground: small on the hill, the ridge and in the gully, large on the plain" width="800">
+</p>
 
 ```bash
-make demo-road        # prints the counts, writes road.svg and road.glb into out/
+make demo-terrain     # prints the counts, writes the three pictures and terrain.glb into out/
 ```
 
 ```
-the game's cells: 142
-the view's cells: 925
-triangles shown whole: 4048
-triangles within 2 m:  1311
+the game's cells: 178
+the view's cells: 1257
+triangles shown whole: 6819
+triangles at 1 m:       610
 ```
 
-The heart of it (`examples/road/main.go`):
+The heart of it (`examples/terrain/main.go`):
 
 ```go
-// buckets 10 m a side; the game's diagram keeps to the ground within a metre
-p := plane.New(area, 10, 1)
-p.Put(plane.Terrain, plane.Relief(area, 2, 7, hills, 6)...)
-
-// the hills' points give way under the road, whose rows stand there instead
-p.Mask(road, corridor(path, 3*lane))
-l := plane.Line{
-	Path:    path,
-	Spacing: 12,
-	Fine:    lane,
-	Within:  0.5,
-	Smooth:  0.05,
-	Reach:   2.5 * lane,
-	Height:  grade,
-	// the bend's own points stand up to two metres, so the road keeps its curve far off
-	Detail:  2,
-}
-// two lanes: a row in the middle of each, so their edges lie on the lanes' lines
-l.Offsets, l.Step = []float32{-0.5 * lane, 0.5 * lane}, 1
-p.Lay(road, l)
-// a pavement either side, a kerb's height over the carriageway
-l.Offsets, l.Step, l.Lift = []float32{-1.5 * lane, 1.5 * lane}, 0, 0.15
-p.Lay(walk, l)
-// a row of ground beyond each pavement, closing its outer edge
-l.Offsets, l.Lift = []float32{-2.5 * lane, 2.5 * lane}, 0
-p.Lay(verge, l)
+// buckets 12 m a side; the game's cells are of the points standing at a metre's tolerance
+p := plane.New(area, 12, 1)
+// points three metres apart at their finest and twice as far at each of six rungs: a point
+// stands down to the tolerance the ground would stray from its height by without it
+p.Put(plane.Terrain, plane.Relief(area, 3, 7, ground, 6)...)
 
 p.Show(near, 0)
-p.Show(far, 2)
+p.Show(far, 1)
 for p.Pending() {
 	p.Update(1000)
 }
 
-fine, coarse := p.Surface(near, paint), p.Surface(far, paint)
+fine, coarse := p.Surface(near, nil), p.Surface(far, nil)
 ```
+
+`examples/road` lays a two-lane road with pavements round a bend over hills, its lanes' lines
+and kerbs the cells' edges (`make demo-road`).
 
 The smallest whole program is the package's example, `plane/example_test.go`.
 
@@ -128,7 +128,8 @@ The smallest whole program is the package's example, `plane/example_test.go`.
 |---|---|
 | `mosaic` | what the diagrams share: a `Mesh` of triangles and its writing as glTF |
 | `mosaic/plane` | the ground on a plane: `Plane`, `Point`, `Line`, `Meet`, `Relief`, `Fill` |
-| `examples/road` | a road over hills, shown fine and coarse: counts, a picture, glTF |
+| `examples/terrain` | hills and a plain, shown fine and coarse: counts, pictures, glTF |
+| `examples/road` | a road over hills, shown fine and coarse: counts, pictures, glTF |
 | `cmd/proto` | pictures of the prototype's cases, for looking at |
 
 ## Testing

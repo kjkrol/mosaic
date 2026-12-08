@@ -1,8 +1,10 @@
 package plane
 
 import (
+	"cmp"
 	"math"
 	"slices"
+	"sync"
 
 	"github.com/kjkrol/aabbworld/geom"
 	"github.com/kjkrol/mosaic"
@@ -16,6 +18,16 @@ type Origin uint64
 // Terrain is the origin of the ground's own points.
 const Terrain Origin = 0
 
+// TerrainPart is the origin of the ground's own points laid as its n-th part: a mask hides
+// them as it hides Terrain's, and Remove takes the part away alone.
+func TerrainPart(n uint64) Origin { return Origin(diagram.Part(n)) }
+
+func (o Origin) ground() bool { return diagram.Origin(o).Ground() }
+
+// Group names a cell of the game's made of several points: every point naming it, of any
+// origin and any Put, is a part of that one cell. Zero is none: the point is a cell by itself.
+type Group uint64
+
 // Point is a point of the plane as its caller states it.
 type Point struct {
 	At     geom.Vec
@@ -28,6 +40,8 @@ type Point struct {
 	Drawn bool
 	// Step sets the point's cell apart in height from its neighbours of another Step: a kerb.
 	Step uint32
+	// Group is the cell of the game's the point is a part of.
+	Group Group
 }
 
 // Line is rows of points along a path, aligned across it: two rows as far either side of a
@@ -58,8 +72,9 @@ type Line struct {
 	Height func(at geom.Vec) float32
 	// Lift is added to Height.
 	Lift float32
-	// Step is the rows' points' Step.
-	Step uint32
+	// Step is the rows' points' Step, Group their Group.
+	Step  uint32
+	Group Group
 	// Drawn lays the rows in the view alone: none of their points is the game's.
 	Drawn bool
 	// From and Keep are the tolerances the rows stand between, Keep zero at any coarser;
@@ -73,7 +88,7 @@ type Changes struct {
 	Born     []uid.UID64
 	Gone     []uid.UID64
 	Reshaped []uid.UID64
-	// Rebuilt counts the game's cells worked out anew, Drawn the view's.
+	// Rebuilt counts the regions of the game's points worked out anew, Drawn the view's.
 	Rebuilt int
 	Drawn   int
 	// Redrawn are boxes that hold every place the view's ground changed at.
@@ -93,29 +108,42 @@ type shown struct {
 	tol  float32
 }
 
+// an area of more squares than this is found by going through the wide ones
+const wideArea = 4096
+
 // Plane holds the points and both diagrams.
 type Plane struct {
 	game, view *diagram.Layer
 	tolerance  float32
 	recs       []rec
+	free       []int
 	store      map[diagram.Square][]int
 	side       float32
 	origins    map[Origin][]int
-	outlines   map[Origin][][]geom.Vec
+	masks      *diagram.Masks
 	shown      []shown
+	shownAt    map[geom.AABB]int
+	shownIn    map[diagram.Square][]int
+	wide       []int
+	asked      []diagram.Corner
 }
 
 // New is a plane ending at edge. The view's points are expected about side apart at their
 // finest; the points whose Keep is no less than game are the game's.
 func New(edge geom.AABB, side, game float32) *Plane {
+	masks := diagram.NewMasks(4 * side)
+	g := diagram.NewLayer(edge, 2*side, masks)
+	g.Joins = true
 	return &Plane{
-		game:      diagram.NewLayer(edge, 2*side),
-		view:      diagram.NewLayer(edge, side),
+		game:      g,
+		view:      diagram.NewLayer(edge, side, nil),
 		tolerance: game,
 		store:     map[diagram.Square][]int{},
 		side:      4 * side,
 		origins:   map[Origin][]int{},
-		outlines:  map[Origin][][]geom.Vec{},
+		masks:     masks,
+		shownAt:   map[geom.AABB]int{},
+		shownIn:   map[diagram.Square][]int{},
 	}
 }
 
@@ -126,15 +154,28 @@ func (p *Plane) squareOf(at geom.Vec) diagram.Square {
 	}
 }
 
+// toleranceAt is the tolerance of the area shown last among those holding a place
 func (p *Plane) toleranceAt(at geom.Vec) float32 {
-	for k := len(p.shown) - 1; k >= 0; k-- {
+	best := -1
+	holds := func(k int) bool {
 		a := p.shown[k].area
-		if at.X >= a.TopLeft.X && at.X < a.BottomRight.X &&
-			at.Y >= a.TopLeft.Y && at.Y < a.BottomRight.Y {
-			return p.shown[k].tol
+		return at.X >= a.TopLeft.X && at.X < a.BottomRight.X &&
+			at.Y >= a.TopLeft.Y && at.Y < a.BottomRight.Y
+	}
+	for _, k := range p.shownIn[p.squareOf(at)] {
+		if k > best && holds(k) {
+			best = k
 		}
 	}
-	return p.tolerance
+	for _, k := range p.wide {
+		if k > best && holds(k) {
+			best = k
+		}
+	}
+	if best < 0 {
+		return p.tolerance
+	}
+	return p.shown[best].tol
 }
 
 // sync puts a point into the view or takes it out, as the place is shown and masked now
@@ -142,17 +183,7 @@ func (p *Plane) sync(k int) {
 	r := &p.recs[k]
 	tol := p.toleranceAt(r.pt.At)
 	want := r.live && r.pt.Keep >= tol && r.pt.From <= tol
-	if want && r.origin == Terrain {
-	search:
-		for _, outs := range p.outlines {
-			for _, o := range outs {
-				if diagram.Inside(o, r.pt.At) {
-					want = false
-					break search
-				}
-			}
-		}
-	}
+	want = want && !(r.origin.ground() && p.masks.Covers(r.pt.At))
 	switch {
 	case want && !r.inView:
 		r.view, r.inView = put(p.view, r.origin, r.pt), true
@@ -163,29 +194,54 @@ func (p *Plane) sync(k int) {
 }
 
 func (p *Plane) refresh(lo, hi geom.Vec) {
+	within := func(k int) {
+		at := p.recs[k].pt.At
+		if at.X >= lo.X && at.X <= hi.X && at.Y >= lo.Y && at.Y <= hi.Y {
+			p.sync(k)
+		}
+	}
 	a, b := p.squareOf(lo), p.squareOf(hi)
+	if int(b[0]-a[0]+1)*int(b[1]-a[1]+1) > len(p.store) {
+		// the squares held walked in the order the box's are, so the same points come into
+		// the view in the same order either way
+		held := make([]diagram.Square, 0, len(p.store))
+		for sq := range p.store {
+			held = append(held, sq)
+		}
+		slices.SortFunc(held, func(s, u diagram.Square) int {
+			return cmp.Or(cmp.Compare(s[0], u[0]), cmp.Compare(s[1], u[1]))
+		})
+		for _, sq := range held {
+			for _, k := range p.store[sq] {
+				within(k)
+			}
+		}
+		return
+	}
 	for sx := a[0]; sx <= b[0]; sx++ {
 		for sy := a[1]; sy <= b[1]; sy++ {
 			for _, k := range p.store[diagram.Square{sx, sy}] {
-				at := p.recs[k].pt.At
-				if at.X >= lo.X && at.X <= hi.X && at.Y >= lo.Y && at.Y <= hi.Y {
-					p.sync(k)
-				}
+				within(k)
 			}
 		}
 	}
 }
 
-// Put adds points of an origin. It returns an id for each of the game's among them and the
-// zero id for the view's own.
+// Put adds points of an origin. It returns for each of the game's among them the id of its
+// cell, its group's where it names one, and the zero id for the view's own.
 func (p *Plane) Put(o Origin, points ...Point) []uid.UID64 {
 	ids := make([]uid.UID64, len(points))
 	for n, pt := range points {
 		if pt.Keep >= p.tolerance && pt.From <= p.tolerance && !pt.Drawn {
-			ids[n] = put(p.game, o, pt)
+			ids[n] = p.game.CellOf(put(p.game, o, pt).Index())
 		}
 		k := len(p.recs)
-		p.recs = append(p.recs, rec{pt: pt, origin: o, live: true})
+		if n := len(p.free); n > 0 {
+			k, p.free = p.free[n-1], p.free[:n-1]
+			p.recs[k] = rec{pt: pt, origin: o, live: true}
+		} else {
+			p.recs = append(p.recs, rec{pt: pt, origin: o, live: true})
+		}
 		sq := p.squareOf(pt.At)
 		p.store[sq] = append(p.store[sq], k)
 		p.origins[o] = append(p.origins[o], k)
@@ -196,7 +252,11 @@ func (p *Plane) Put(o Origin, points ...Point) []uid.UID64 {
 
 // Lay puts a line's rows of points for an origin: the game's, standing at any tolerance, and
 // between them the view's own.
-func (p *Plane) Lay(o Origin, l Line) []uid.UID64 {
+func (p *Plane) Lay(o Origin, l Line) []uid.UID64 { return p.Put(o, l.Points()...) }
+
+// Points are the points Lay puts for the line: worked out apart from a plane, they are put
+// when it suits.
+func (l Line) Points() []Point {
 	reach := l.Reach
 	for _, off := range l.Offsets {
 		reach = max(reach, float32(math.Abs(float64(off))))
@@ -219,13 +279,14 @@ func (p *Plane) Lay(o Origin, l Line) []uid.UID64 {
 				At:     geom.NewVec(st.at.X+st.left.X*off, st.at.Y+st.left.Y*off),
 				Height: h,
 				Step:   l.Step,
+				Group:  l.Group,
 				Keep:   keep,
 				From:   l.From,
 				Drawn:  l.Drawn || !st.game,
 			})
 		}
 	}
-	return p.Put(o, pts...)
+	return pts
 }
 
 // Remove takes an origin's points away and lifts what it masked.
@@ -234,34 +295,54 @@ func (p *Plane) Remove(o Origin) {
 	for _, k := range p.origins[o] {
 		p.recs[k].live = false
 		p.sync(k)
+		sq := p.squareOf(p.recs[k].pt.At)
+		held := p.store[sq]
+		if i := slices.Index(held, k); i >= 0 {
+			held[i] = held[len(held)-1]
+			held = held[:len(held)-1]
+		}
+		if len(held) == 0 {
+			delete(p.store, sq)
+		} else {
+			p.store[sq] = held
+		}
+		p.free = append(p.free, k)
 	}
 	delete(p.origins, o)
-	outs := p.outlines[o]
-	delete(p.outlines, o)
-	for _, out := range outs {
+	for _, out := range p.masks.Remove(diagram.Origin(o)) {
 		lo, hi := diagram.Bounds(out)
+		p.game.Unmask(lo, hi)
 		p.refresh(lo, hi)
 	}
 }
 
 // Mask hides the terrain's points inside an outline for as long as o stands.
 func (p *Plane) Mask(o Origin, outline []geom.Vec) {
-	p.game.Mask(diagram.Origin(o), outline)
-	p.outlines[o] = append(p.outlines[o], outline)
+	p.masks.Add(diagram.Origin(o), outline)
+	p.game.Mask(outline)
 	lo, hi := diagram.Bounds(outline)
 	p.refresh(lo, hi)
 }
 
 // Show sets the tolerance an area is drawn at; where none was set the game's holds.
 func (p *Plane) Show(area geom.AABB, tolerance float32) {
-	set := false
-	for k := range p.shown {
-		if p.shown[k].area == area {
-			p.shown[k].tol, set = tolerance, true
-		}
-	}
-	if !set {
+	if k, ok := p.shownAt[area]; ok {
+		p.shown[k].tol = tolerance
+	} else {
+		k = len(p.shown)
 		p.shown = append(p.shown, shown{area, tolerance})
+		p.shownAt[area] = k
+		a, b := p.squareOf(area.TopLeft), p.squareOf(area.BottomRight)
+		if int(b[0]-a[0]+1)*int(b[1]-a[1]+1) > wideArea {
+			p.wide = append(p.wide, k)
+		} else {
+			for sx := a[0]; sx <= b[0]; sx++ {
+				for sy := a[1]; sy <= b[1]; sy++ {
+					sq := diagram.Square{sx, sy}
+					p.shownIn[sq] = append(p.shownIn[sq], k)
+				}
+			}
+		}
 	}
 	p.refresh(area.TopLeft, area.BottomRight)
 }
@@ -272,8 +353,11 @@ func (p *Plane) Update(budget int) Changes {
 	ch := Changes{Born: p.game.Born, Gone: p.game.Gone}
 	p.game.Born, p.game.Gone = nil, nil
 	p.view.Born, p.view.Gone = p.view.Born[:0], p.view.Gone[:0]
-	ch.Reshaped, ch.Rebuilt = p.game.Update(budget)
+	// the diagrams share nothing: worked out side by side
+	var game sync.WaitGroup
+	game.Go(func() { ch.Reshaped, ch.Rebuilt = p.game.Update(budget) })
 	_, ch.Drawn = p.view.Update(budget)
+	game.Wait()
 	ch.Redrawn, p.view.Redrawn = p.view.Redrawn, nil
 	return ch
 }
@@ -281,7 +365,7 @@ func (p *Plane) Update(budget int) Changes {
 // Pending reports whether cells still wait for an Update.
 func (p *Plane) Pending() bool { return len(p.game.Dirty) > 0 || len(p.view.Dirty) > 0 }
 
-// Cells is how many cells the game's diagram holds, Drawn the view's.
+// Cells is how many cells the game's diagram holds: a group counts once.
 func (p *Plane) Cells() int { return p.game.Count }
 
 // Drawn is how many cells the view's diagram holds.
@@ -293,19 +377,20 @@ func (p *Plane) CellAt(at geom.Vec) (uid.UID64, bool) {
 	if !ok {
 		return 0, false
 	}
-	return p.game.Sites[i].ID, true
+	return p.game.CellOf(i), true
 }
 
 // CellsUnder calls fn for every cell of the game's the box touches, each once.
 func (p *Plane) CellsUnder(box geom.AABB, fn func(uid.UID64)) {
 	l := p.game
+	l.Mark()
 	grow := geom.NewVec(l.Side, l.Side)
 	a, b := l.SquareOf(box.TopLeft.Sub(grow)), l.SquareOf(box.BottomRight.Add(grow))
 	for sx := a[0]; sx <= b[0]; sx++ {
 		for sy := a[1]; sy <= b[1]; sy++ {
-			for _, i := range l.Buckets[diagram.Square{sx, sy}] {
-				if diagram.Touches(l.Shapes[i].Poly, box) {
-					fn(l.Sites[i].ID)
+			for _, i := range l.Bucket(diagram.Square{sx, sy}) {
+				if diagram.Touches(l.Shapes[i].Poly, box) && l.First(i) {
+					fn(l.CellOf(i))
 				}
 			}
 		}
@@ -317,42 +402,85 @@ func (p *Plane) index(id uid.UID64) (uint32, bool) {
 	return i, int(i) < len(p.game.Sites) && p.game.Sites[i].ID == id && p.game.Visible(i)
 }
 
-// Neighbours appends to buf the game's cells sharing an edge with c.
+// Neighbours appends to buf the game's cells sharing an edge with c, each once.
 func (p *Plane) Neighbours(c uid.UID64, buf []uid.UID64) []uid.UID64 {
-	i, ok := p.index(c)
-	if !ok {
-		return buf
+	l := p.game
+	from := len(buf)
+	near := func(i uint32) {
+		for _, j := range l.Shapes[i].Near {
+			if n := l.CellOf(j); n != c && !slices.Contains(buf[from:], n) {
+				buf = append(buf, n)
+			}
+		}
 	}
-	for _, j := range p.game.Shapes[i].Near {
-		buf = append(buf, p.game.Sites[j].ID)
+	if g, ok := l.Joined(c); ok {
+		l.Members(g, near)
+	} else if i, ok := p.index(c); ok {
+		near(i)
 	}
 	return buf
 }
 
-// Outline is a game's cell: its polygon, its point and its origin.
+// Outline is a game's cell: its polygon, its point and its origin. A group's are the ring
+// round its points' regions (its largest piece's where they fall apart) and its least point.
 func (p *Plane) Outline(c uid.UID64) (poly []geom.Vec, at geom.Vec, o Origin) {
+	l := p.game
+	if g, ok := l.Joined(c); ok {
+		best := 0.0
+		for _, ring := range l.Rings(g) {
+			if a := area(ring); a > best {
+				poly, best = ring, a
+			}
+		}
+		lead := l.Lead(g)
+		return poly, l.Sites[lead].At, Origin(l.Sites[lead].Origin)
+	}
 	i, ok := p.index(c)
 	if !ok {
 		return nil, geom.Vec{}, 0
 	}
-	return p.game.Shapes[i].Poly, p.game.Sites[i].At, Origin(p.game.Sites[i].Origin)
+	return l.Shapes[i].Poly, l.Sites[i].At, Origin(l.Sites[i].Origin)
+}
+
+// Rings appends to buf the rings of a game's cell's outline: round each of its pieces the way
+// round that turns left, round each hole the other way. A cell of one point has one ring.
+func (p *Plane) Rings(c uid.UID64, buf [][]geom.Vec) [][]geom.Vec {
+	if g, ok := p.game.Joined(c); ok {
+		return append(buf, p.game.Rings(g)...)
+	}
+	if i, ok := p.index(c); ok {
+		buf = append(buf, p.game.Shapes[i].Poly)
+	}
+	return buf
+}
+
+func area(ring []geom.Vec) float64 {
+	var a float64
+	for k, u := range ring {
+		v := ring[(k+1)%len(ring)]
+		a += float64(u.X)*float64(v.Y) - float64(v.X)*float64(u.Y)
+	}
+	return a / 2
 }
 
 // Each calls fn for every cell of the game's.
 func (p *Plane) Each(fn func(uid.UID64)) {
-	for i := range p.game.Sites {
-		if p.game.Visible(uint32(i)) {
-			fn(p.game.Sites[i].ID)
+	l := p.game
+	l.Mark()
+	for i := range l.Sites {
+		if l.Visible(uint32(i)) && l.First(uint32(i)) {
+			fn(l.CellOf(uint32(i)))
 		}
 	}
 }
 
-// Cell is a cell of the view's.
+// Cell is a cell of the view's, round one point: its Group is the point's.
 type Cell struct {
 	At     geom.Vec
 	Height float32
 	Origin Origin
 	Step   uint32
+	Group  Group
 	// Poly is the cell's corners, Heights theirs for this cell, Over the place of the point
 	// across the edge from each corner to the next and Edged whether there is one.
 	Poly    []geom.Vec
@@ -369,6 +497,7 @@ func (p *Plane) Walk(area geom.AABB, fn func(Cell)) {
 	l.Each(area, func(i uint32) {
 		pt, shape := l.Sites[i], l.Shapes[i]
 		c.At, c.Height, c.Origin, c.Step = pt.At, pt.Height, Origin(pt.Origin), pt.Step
+		c.Group = Group(pt.Group)
 		c.Poly = append(c.Poly[:0], shape.Poly...)
 		c.Heights, c.Over, c.Edged = c.Heights[:0], c.Over[:0], c.Edged[:0]
 		for k, corner := range c.Poly {
@@ -402,6 +531,24 @@ func (p *Plane) Surface(area geom.AABB, paint func(Origin) [3]float32) mosaic.Me
 	normal := func(n up) {
 		m.Normals = append(m.Normals, float32(n.x), float32(n.y), float32(n.z))
 	}
+	// the corners' heights first, side by side, in the order the cells ask for them
+	asked := p.asked[:0]
+	l.Each(area, func(i uint32) {
+		c, shape := l.Sites[i], l.Shapes[i]
+		for _, u := range shape.Poly {
+			asked = append(asked, diagram.Corner{At: u, Own: i})
+		}
+		for k, j := range shape.Over {
+			if j < 0 || l.Sites[j].Step == c.Step || uint32(j) < i {
+				continue
+			}
+			u, v := shape.Poly[k], shape.Poly[(k+1)%len(shape.Poly)]
+			asked = append(asked, diagram.Corner{At: u, Own: uint32(j)},
+				diagram.Corner{At: v, Own: uint32(j)})
+		}
+	})
+	p.asked = asked
+	l.Heights(asked)
 	var fan []up
 	var heights []float64
 	l.Each(area, func(i uint32) {
@@ -462,7 +609,7 @@ func (p *Plane) Surface(area geom.AABB, paint func(Origin) [3]float32) mosaic.Me
 type vec struct{ x, y float64 }
 
 func put(l *diagram.Layer, o Origin, pt Point) uid.UID64 {
-	return l.Put(diagram.Origin(o), pt.At, pt.Height, pt.Keep, pt.Step)
+	return l.Put(diagram.Origin(o), pt.At, pt.Height, pt.Keep, pt.Step, diagram.Group(pt.Group))
 }
 
 type up struct{ x, y, z float64 }

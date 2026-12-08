@@ -276,6 +276,46 @@ func TestAKerbStandsAsAStepBetweenTheLaneAndThePavement(t *testing.T) {
 	}
 }
 
+// TestAKerbsCornerIsReadFromTheCellsMeetingAtIt lowers one pavement to its lane's height for a
+// stretch, the other pavement across the lane left high: a corner of the kerb there stands
+// at the lowered pavement's height, never at the pavement's farther along or across the lane.
+func TestAKerbsCornerIsReadFromTheCellsMeetingAtIt(t *testing.T) {
+	over := geom.NewAABB(geom.NewVec(0, 0), geom.NewVec(60, 40))
+	p := plane.New(over, side, game)
+	p.Show(over, 0)
+	var path []geom.Vec
+	for x := float32(0); x <= 60; x += 2 {
+		path = append(path, geom.NewVec(x, 20))
+	}
+	p.Lay(1, plane.Line{
+		Path: path, Spacing: 3 * lane, Fine: lane, Step: 1,
+		Offsets: []float32{-1.5 * lane, -0.5 * lane, 0.5 * lane, 1.5 * lane},
+	})
+	lowered := func(at geom.Vec) float32 {
+		if at.X > 24 && at.X < 36 {
+			return -0.15
+		}
+		return 0
+	}
+	p.Lay(2, plane.Line{
+		Path: path, Spacing: 3 * lane, Fine: lane, Lift: 0.15, Height: lowered,
+		Offsets: []float32{2.5 * lane, 3.5 * lane},
+	})
+	p.Lay(3, plane.Line{
+		Path: path, Spacing: 3 * lane, Fine: lane, Lift: 0.15,
+		Offsets: []float32{-2.5 * lane, -3.5 * lane},
+	})
+	p.Update(math.MaxInt)
+	kerb := float32(20 + 2*lane)
+	for x := float32(28.1); x < 31.5; x += 0.37 {
+		low, _ := p.HeightAt(geom.NewVec(x, kerb-0.01))
+		high, _ := p.HeightAt(geom.NewVec(x, kerb+0.01))
+		if low != 0 || math.Abs(float64(high)) > 1e-4 {
+			t.Fatalf("at x=%v the lane stands at %v and the lowered pavement at %v", x, low, high)
+		}
+	}
+}
+
 func TestEveryCellIsInOneAreaOfASurface(t *testing.T) {
 	p := ground(area, hills)
 	layRoad(p, roadPath(), hills)

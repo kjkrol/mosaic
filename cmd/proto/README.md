@@ -2,7 +2,7 @@
 
 The workbench the library's geometry was proven on: a program that builds the cases worth
 looking at, draws each as pictures and prints what it cost. It is a tool for whoever works on
-mosaic, not an example of using it; for that see [`examples/road`](../../examples/road).
+mosaic, not an example of using it; for that see [`examples/terrain`](../../examples/terrain).
 
 ```bash
 make proto OUT=/tmp/pictures     # or: go run ./cmd/proto /tmp/pictures
