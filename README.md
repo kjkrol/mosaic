@@ -4,7 +4,7 @@
   <img src=".github/docs/img/mosaic-logo.svg" alt="mosaic logo" width="300">
   <br>
   <a href="https://go.dev">
-    <img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go" alt="Go Version">
+    <img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?style=flat-square&logo=go" alt="Go Version">
   </a>
   <a href="https://pkg.go.dev/github.com/kjkrol/mosaic">
     <img src="https://img.shields.io/badge/GoDoc-Reference-007d9c?style=flat-square&logo=go" alt="GoDoc">
@@ -57,7 +57,7 @@ whole of it; the root package holds the mesh it hands out.
 
 ## Installation
 
-mosaic requires **Go 1.27** or newer.
+mosaic requires **Go 1.27.5** or newer.
 
 ```bash
 go get github.com/kjkrol/mosaic
